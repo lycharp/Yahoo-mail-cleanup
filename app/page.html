@@ -527,8 +527,11 @@
     modal(del ? `Delete ${many(n, 'email')}?` : `Move ${many(n, 'email')}?`,
       (del ? '<p>They go to your Yahoo Trash. <b>Yahoo empties Trash after 7 days</b>, and after that they cannot be recovered. To get something back before then, move it out of Trash in Yahoo Mail.</p>'
            : '<p>Folders that do not exist yet will be created. Future mail still arrives in your inbox.</p>') + warn + table(sel, del),
-      [[del ? 'Delete' : 'Move', del ? 'danger go' : 'primary', () => { closeModal(); runMove(sel, del); }]]);
+      [[del ? 'Delete' : 'Move', del ? 'danger go' : 'primary', () => { if (del) areYouSure(sel, n); else { closeModal(); runMove(sel, false); } }]]);
   };
+  const areYouSure = (sel, n) => modal('Are you sure?',
+    `<p>This deletes <b>${many(n, 'email')}</b> from <b>${many(sel.length, 'sender')}</b>. There is no Undo in this program.</p>`,
+    [['Yes, delete', 'danger go', () => { closeModal(); runMove(sel, true); }]]);
   $('#delBtn').onclick = () => confirmMove(true);
   $('#moveBtn').onclick = () => confirmMove(false);
   const after = async () => {

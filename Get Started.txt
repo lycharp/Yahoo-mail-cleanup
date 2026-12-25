@@ -24,6 +24,7 @@ CLEAN UP
 2. Click View mail to see what a sender has sent you.
 3. Click senders to select them. Shift-click selects a range.
 4. Click Delete or Move to folders, check the list, and confirm.
+   Delete asks "Are you sure?" once more before it starts.
 A spinner at the top shows progress. Click Stop to stop early.
 
 GOOD TO KNOW
