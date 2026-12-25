@@ -204,7 +204,7 @@
     <form id="loginForm">
       <div class="field"><label for="user">Yahoo address</label><input type="text" id="user" autocomplete="off" spellcheck="false" placeholder="name@yahoo.com"></div>
       <div class="field"><label for="pass">App password</label><input type="password" id="pass" autocomplete="off"></div>
-      <label class="check" id="rememberWrap" style="margin-bottom:14px"><input type="checkbox" id="remember"> Remember on this computer (encrypted by Windows)</label>
+      <label class="check" id="rememberWrap" style="margin-bottom:14px"><input type="checkbox" id="remember"> Remember on this computer (<span id="rememberHow">encrypted by Windows</span>)</label>
       <button class="btn primary" id="loginBtn">Sign in</button>
     </form>
     <div class="err" id="loginErr" role="alert"></div>
@@ -320,6 +320,7 @@
     $('#loginForm').hidden = !!st.savedUser;
     $('#savedUser').textContent = st.savedUser;
     $('#rememberWrap').hidden = !st.canRemember;
+    if (st.mac) $('#rememberHow').textContent = 'in your Mac keychain';
     $('#who').textContent = 'See who fills your mailbox, then file or delete by sender.';
   };
   const signedIn = st => {
@@ -557,7 +558,7 @@
     <h4>Nest under</h4><p>Puts the folders inside a parent folder. Typing <b>2023</b> files Schwab in <b>2023 &gt; Schwab</b>. Use a slash for more levels, like <b>Auto/Shopping</b>. Leave it blank for no parent.</p>
     <h4>Use last scan</h4><p>Your last scan is kept on this computer for 12 hours, so you can carry on without asking Yahoo again. Signing out erases it.</p>
     <h4>Protected senders</h4><p>Click <b>Protect</b> on any sender you never want moved. Government addresses are always protected.</p>
-    <h4>Your password</h4><p>It is sent only to Yahoo. If you choose Remember, Windows encrypts it for your account on this computer.</p></div>`);
+    <h4>Your password</h4><p>It is sent only to Yahoo. If you choose Remember, Windows encrypts it for your account, or a Mac keeps it in your keychain.</p></div>`);
 
   window.addEventListener('beforeunload', e => { if (S.busy) e.preventDefault(); });
   (async () => {

@@ -1,4 +1,4 @@
-"""Yahoo Mail Cleanup 1.3
+"""Yahoo Mail Cleanup 1.4
 
 Runs only on this computer. Shows which senders fill a Yahoo folder, then moves the
 senders you pick into folders, or to Yahoo's Trash (which Yahoo empties after 7 days).
@@ -11,13 +11,13 @@ Safety rules kept by this program:
   - Protected senders are refused here, not just hidden on the page.
 """
 import base64, ctypes, email.header, email.utils, gzip, hmac, html, imaplib, json, os, re
-import secrets, ssl, sys, threading, time, webbrowser
+import secrets, ssl, subprocess, sys, threading, time, webbrowser
 from collections import Counter
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.3'
+VERSION = '1.4'
 
 # The first is the server Yahoo gives for reading a whole mailbox; the everyday one
 # shows only the newest 10,000 emails in a folder, so it is just the fallback.
@@ -27,6 +27,7 @@ if os.environ.get('YAHOO_CLEANUP_SERVER'):          # for testing against anothe
     SERVERS = [(_h, int(_p))]
 
 HERE = Path(__file__).resolve().parent
+WINDOWS, MAC = sys.platform == 'win32', sys.platform == 'darwin'
 
 
 def protected_domains():
@@ -84,7 +85,8 @@ BATCH_MOVE = 200
 PAUSE = 0.15                       # seconds between requests, to stay polite to Yahoo
 SCAN_KEPT = 12 * 3600              # how long the last scan can be reused
 DATA = Path(os.environ.get('YAHOO_CLEANUP_DATA') or
-            Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'YahooMailCleanup')
+            Path(os.environ.get('LOCALAPPDATA') or
+                 (Path.home() / 'Library/Application Support' if MAC else Path.home())) / 'YahooMailCleanup')
 
 imaplib._MAXLINE = 50_000_000       # a big folder's list of ids arrives as one very long line
 
@@ -139,11 +141,25 @@ def dpapi(data, protect):
         kernel.LocalFree(ctypes.cast(out.p, ctypes.c_void_p))
 
 
-CAN_REMEMBER = sys.platform == 'win32'
+def keychain(command, **options):
+    """Runs one command of the Mac's own keychain tool. It is typed in, so the password never shows in a process list."""
+    words = [command] + [x for k, v in {**options, 's': 'YahooMailCleanup'}.items()
+                         for x in ('-' + k, '"' + v.replace('\\', '\\\\').replace('"', '\\"') + '"' if v else '') if x]
+    done = subprocess.run(['/usr/bin/security', '-i'], input=' '.join(words) + '\n', capture_output=True, text=True, timeout=60)
+    if done.returncode or done.stderr.strip():
+        raise OSError('The Mac keychain refused.')
+    return done.stdout.rstrip('\n')
+
+
+CAN_REMEMBER = WINDOWS or MAC
 
 
 def remember_login(user, password):
-    save_json('login.json', {'user': user, 'secret': base64.b64encode(dpapi(password.encode(), True)).decode()})
+    if MAC:
+        keychain('add-generic-password', U='', a=user, w=password)
+        save_json('login.json', {'user': user})
+    else:
+        save_json('login.json', {'user': user, 'secret': base64.b64encode(dpapi(password.encode(), True)).decode()})
 
 
 def saved_login():
@@ -151,12 +167,20 @@ def saved_login():
     if not rec or not CAN_REMEMBER:
         return None
     try:
+        if MAC:
+            return rec['user'], keychain('find-generic-password', a=rec['user'], w='')
         return rec['user'], dpapi(base64.b64decode(rec['secret']), False).decode()
     except Exception:
         return None
 
 
 def forget_login():
+    rec = load_json('login.json', None)
+    if rec and MAC:
+        try:
+            keychain('delete-generic-password', a=rec['user'])
+        except OSError:
+            pass                                         # already gone
     (DATA / 'login.json').unlink(missing_ok=True)
 
 
@@ -287,6 +311,15 @@ def text_of(data):
     return ' '.join(d.decode('utf-8', 'replace') if isinstance(d, bytes) else str(d) for d in data or [] if d)
 
 
+def secure():
+    """Checks we are really talking to Yahoo. Python from python.org has no certificate list on a Mac until an
+    extra step is run, so there we also use the one that comes with macOS."""
+    context = ssl.create_default_context()
+    if MAC and os.path.exists('/etc/ssl/cert.pem'):
+        context.load_verify_locations('/etc/ssl/cert.pem')
+    return context
+
+
 LOST = (imaplib.IMAP4.abort, OSError, ssl.SSLError)
 
 
@@ -302,7 +335,7 @@ class Mailbox:
         problem = None
         for host, port in SERVERS:
             try:
-                conn = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=90)
+                conn = imaplib.IMAP4_SSL(host, port, ssl_context=secure(), timeout=90)
             except OSError as e:
                 problem = e
                 continue
@@ -573,7 +606,7 @@ class App:
         return True
 
     # The last scan is kept for 12 hours so reopening the program does not have to ask Yahoo again.
-    # On Windows it is encrypted like the password.
+    # On Windows it is encrypted like the password. Elsewhere the file is readable only by this account.
     def save_scan(self):
         try:
             rec = {**self.scan, 'senders': {a: [s['names'], [[u, *m] for u, m in s['mail'].items()]]
@@ -581,7 +614,7 @@ class App:
             raw = gzip.compress(json.dumps(rec).encode(), 5)
             DATA.mkdir(parents=True, exist_ok=True)
             tmp = DATA / 'scan.tmp'
-            tmp.write_bytes(dpapi(raw, True) if CAN_REMEMBER else raw)
+            tmp.write_bytes(dpapi(raw, True) if WINDOWS else raw)
             os.replace(tmp, DATA / 'scan.dat')
         except Exception:
             drop_scan()                                  # only a convenience
@@ -590,7 +623,7 @@ class App:
         """The saved scan if it is recent and for this account, else None."""
         try:
             raw = (DATA / 'scan.dat').read_bytes()
-            rec = json.loads(gzip.decompress(dpapi(raw, False) if CAN_REMEMBER else raw))
+            rec = json.loads(gzip.decompress(dpapi(raw, False) if WINDOWS else raw))
             if time.time() - rec['at'] < SCAN_KEPT and (rec['user'], rec['host']) == (self.box.user, self.box.host):
                 rec['senders'] = {a: {'names': Counter(n), 'mail': {m[0]: tuple(m[1:]) for m in mail}}
                                   for a, (n, mail) in rec['senders'].items()}
@@ -717,7 +750,7 @@ server = None
 
 def api_state(_):
     saved = load_json('login.json', None) if CAN_REMEMBER else None
-    return {'version': VERSION, 'user': app.box.user if app.box else '', 'canRemember': CAN_REMEMBER,
+    return {'version': VERSION, 'user': app.box.user if app.box else '', 'canRemember': CAN_REMEMBER, 'mac': MAC,
             'savedUser': saved['user'] if saved else '',
             'saved': app.saved_info() if app.box else None}
 
@@ -749,7 +782,7 @@ def api_login(a):
         try:
             remember_login(user, password)
         except Exception:
-            note = 'Signed in, but Windows could not save the password.'
+            note = 'Signed in, but this computer could not save the password.'
     return {**api_state(a), 'folders': folders, 'note': note}
 
 
@@ -853,6 +886,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global server
+    if not WINDOWS:
+        os.umask(0o077)                                  # files we write are for this account only
     for old in ('undo.json', 'account.json'):            # left by versions that had Undo
         (DATA / old).unlink(missing_ok=True)
     server = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('YAHOO_CLEANUP_PORT') or 0)), Handler)

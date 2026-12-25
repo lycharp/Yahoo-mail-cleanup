@@ -1,7 +1,7 @@
 YAHOO MAIL CLEANUP - GET STARTED
 ================================
 
-START THE PROGRAM
+START ON WINDOWS
 1. Unzip the whole folder first: right-click the zip file and choose
    Extract All. It will not run from inside the zip.
 2. Double-click "Start Yahoo Cleanup".
@@ -10,6 +10,23 @@ START THE PROGRAM
 3. A black window opens, and then a page opens in your browser.
    Keep the black window open while you work.
 
+START ON A MAC
+1. Double-click the zip file to unzip it.
+2. Install Python if you do not have it (free, one time): go to
+   https://www.python.org/downloads/macos/ , download the latest
+   version, open the file and follow the installer.
+3. In the unzipped folder, double-click
+   "Start Yahoo Cleanup (Mac)". Ignore the python folder and the
+   other starter; they are for Windows.
+4. The first time, the Mac will probably block it because it is not
+   from the App Store. Click Done (not Move to Trash). Then open
+   System Settings, choose Privacy & Security, scroll down, and click
+   Open Anyway next to the starter's name. Click Open when asked.
+   You only do this once for each new version.
+5. A Terminal window opens, and then a page opens in your browser.
+   Keep the Terminal window open while you work. If the Mac asks
+   whether Terminal may use the folder, click Allow.
+
 SIGN IN
 You need a Yahoo app password. Your normal password will not work.
 1. Go to https://login.yahoo.com/account/security
@@ -17,7 +34,8 @@ You need a Yahoo app password. Your normal password will not work.
 3. Type any name, click Generate password, and copy the password.
 4. Paste it into the sign-in page along with your Yahoo address.
 Tick Remember to skip this next time. Windows encrypts the password
-so only your Windows account can read it.
+so only your Windows account can read it. A Mac keeps it in your
+keychain.
 
 CLEAN UP
 1. Click Scan. Scanning only reads; it changes nothing.
@@ -38,20 +56,20 @@ GOOD TO KNOW
   Yahoo again. Signing out erases it; Quit does not.
 - Click Protect on any sender you never want moved. Senders ending
   in .gov are always protected. To protect a whole domain, add it to
-  app\protected.txt and restart the program.
+  app/protected.txt and restart the program.
 
 FINISH
-Click Quit on the page, or close the black window.
+Click Quit on the page, or close the black window (Terminal on a Mac).
 
 IF SOMETHING GOES WRONG
 - Sign-in refused: create a new app password and use your full
   address, such as name@yahoo.com.
-- Page did not open: copy the address shown in the black window into
+- Page did not open: copy the address shown in that window into
   your browser.
 - "The program is no longer running": double-click
-  "Start Yahoo Cleanup" again.
+  the starter again.
 
 UPDATE TO A NEW VERSION
 Click Quit, unzip the new version, and use the new folder. Your saved
 sign-in and the senders you protected carry over. If you edited
-app\protected.txt, copy it into the new app folder.
+app/protected.txt, copy it into the new app folder.
