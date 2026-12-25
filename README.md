@@ -13,8 +13,9 @@ To build the zip yourself, run `python build.py`. It is written to `dist/`.
 - **Scan** only reads. Emails are grouped by sender with counts, size and unread.
 - **Move to folders** creates folders as needed.
 - **Delete** moves mail to Trash, which Yahoo empties after 7 days.
-- **Undo** reverses the most recent move or delete.
+- **Nest under** puts those folders inside a parent, such as `2023 > Schwab`.
+- **Use last scan** reopens the last scan for 12 hours without asking Yahoo again.
 - `.gov` senders are always protected. Click **Protect** to lock others, or list domains in `app/protected.txt`.
 
 ## What it keeps on your PC
-Settings, the last undo record and, if you choose Remember, your app password encrypted by Windows, all in `%LOCALAPPDATA%\YahooMailCleanup`. This repository holds none of it.
+Your protected senders, the last scan (senders, dates and subjects) and, if you choose Remember, your app password. Windows encrypts the last two. They are all in `%LOCALAPPDATA%\YahooMailCleanup`. This repository holds none of it.

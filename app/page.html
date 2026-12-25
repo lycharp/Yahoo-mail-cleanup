@@ -227,10 +227,10 @@
         <option value="24">Older than 2 years</option><option value="36">Older than 3 years</option><option value="60">Older than 5 years</option></select></div>
       <div class="field"><label for="min">Show senders with at least</label><input type="number" id="min" min="1" value="5" style="width:110px"></div>
       <div class="grow"></div>
+      <button class="btn" id="useLast" hidden></button>
       <button class="btn primary" id="scanBtn">Scan</button>
       <div class="note" style="flex-basis:100%">Scanning only reads. Nothing moves until you review and confirm.</div>
     </div>
-    <div class="banner" id="undoNote" hidden style="margin:14px 0 0"></div>
     <div class="card progress" id="progress" hidden aria-live="polite">
       <div class="line"><span><span class="spin" aria-hidden="true"></span><span id="progressText"></span></span><button class="btn small" id="stopBtn">Stop</button></div>
       <div class="meter" id="meter"><i></i></div>
@@ -258,7 +258,11 @@
     <button class="btn" id="combineBtn">Combine in one folder</button>
     <button class="btn danger" id="delBtn">Delete</button>
     <button class="btn primary" id="moveBtn">Move to folders</button>
-  </div></div></div></div>
+  </div></div>
+  <div class="opts"><div class="field prefix"><label for="nest">Nest under (optional)</label>
+    <input type="text" id="nest" maxlength="120" spellcheck="false" placeholder="e.g. 2023 or Auto/Shopping" style="width:230px"></div>
+    <span class="note">For Move to folders. Use / for more levels.</span></div>
+  </div></div>
 <div id="modalRoot"></div>
 <div class="toast" id="toast" role="status" hidden></div>
 
@@ -322,7 +326,7 @@
     $('#login').hidden = true; $('#main').hidden = $('#outBtn').hidden = false;
     $('#who').textContent = `Signed in as ${st.user}`;
     $('#pass').value = '';
-    fillFolders(st.folders); showUndo(st.undo);
+    fillFolders(st.folders); showSaved(st.saved);
     if (st.note) toast(st.note);
   };
   const fillFolders = list => {
@@ -354,7 +358,7 @@
 
   // ---------- running a job ----------
   const setBusy = on => {
-    S.busy = on; $('#scanBtn').disabled = on;
+    S.busy = on; $('#scanBtn').disabled = $('#useLast').disabled = on;
     if (on) { $('#progressText').textContent = 'Starting...'; $('#meter').classList.add('indeterminate'); $('#meter i').style.width = ''; }
     document.title = on ? 'Working... Yahoo Mail Cleanup' : 'Yahoo Mail Cleanup'; $('#progress').hidden = !on; $('#stopBtn').disabled = false;
     bar();
@@ -366,7 +370,6 @@
         const j = await call('job');
         $('#progressText').textContent = j.text || '';
         document.title = `${j.total ? `${Math.floor(100 * j.done / j.total)}%` : 'Working...'} Yahoo Mail Cleanup`;
-        $('#stopBtn').hidden = j.kind === 'undo';
         $('#meter').classList.toggle('indeterminate', !j.done);
         $('#meter i').style.width = j.done ? `${Math.round(100 * j.done / j.total)}%` : '';
         if (j.state === 'error') throw new Error(j.error);
@@ -386,11 +389,26 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
   };
   $('#scanBtn').onclick = async () => {
-    clearScan(); setBusy(true);
+    clearScan(); setBusy(true); $('#useLast').hidden = true;
     try {
       await call('scan', { folder: $('#folder').value, limit: Number($('#limit').value), before: cutoff() });
       await follow(); await refresh();
     } catch (e) { setBusy(false); problem(e); }
+  };
+  const showSaved = m => {
+    $('#useLast').hidden = !m; if (!m) return;
+    const mins = Math.max(1, Math.round((Date.now() / 1000 - m.at) / 60));
+    $('#useLast').textContent = `Use last scan (${mins < 60 ? `${mins} min` : `${Math.round(mins / 60)} h`} ago)`;
+    $('#useLast').title = `${m.folder}, ${many(m.read, 'email')} read${m.before ? `, older than ${m.before}` : ''}. Does not contact Yahoo.`;
+  };
+  $('#useLast').onclick = async () => {
+    if (S.busy) return;
+    clearScan();
+    try {
+      await call('usescan'); await refresh();
+      if ([...$('#folder').options].some(o => o.value === S.scan.folder)) $('#folder').value = S.scan.folder;
+    } catch (e) { toast(e.message); }
+    $('#useLast').hidden = true;
   };
   const refresh = async () => { useScan(await call('results')); };
   const useScan = scan => {
@@ -399,7 +417,10 @@
     const alive = new Set(scan.rows.filter(r => !r.protected).map(r => r.email));
     for (const e of S.sel) if (!alive.has(e)) S.sel.delete(e);
     const notes = [];
-    if (scan.stopped) notes.push(`<b>Stopped early.</b> Only the newest ${fmt(scan.scanned)} matching emails were read.`);
+    const age = (Date.now() / 1000 - scan.at) / 60;
+    if (age > 10) notes.push(`<b>Scanned ${esc(new Date(scan.at * 1000).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }))}.</b> Mail that arrived since then is not listed.`);
+    if (scan.throttled) notes.push(`<b>The scan was cut off.</b> ${esc(scan.throttled)}`);
+    if (scan.stopped) notes.push(`<b>Stopped early.</b> Only the newest ${fmt(scan.read)} of ${fmt(scan.in_folder)} emails were read.`);
     if (scan.short) notes.push(`<b>Yahoo did not show the whole folder.</b> ${many(scan.short, 'email')} of ${fmt(scan.in_folder)} could not be listed. Try scanning again.`);
     if (scan.capped) notes.push(`<b>Yahoo's full-mailbox server was not available.</b> This scan can see only the newest 10,000 emails in a folder. Sign out and in again to retry.`);
     if (scan.limited) notes.push(`Only the newest ${fmt(scan.scanned)} matching emails were read. Choose <b>Everything</b> to see them all.`);
@@ -485,7 +506,9 @@
     } catch (e) { toast(e.message); }
   };
 
-  // ---------- move, delete, undo ----------
+  // ---------- move and delete ----------
+  const clean = s => s.replace(/["\\*%]/g, '').replace(/\s+/g, ' ').trim();
+  const pathOf = r => [...$('#nest').value.split('/').map(clean).filter(Boolean), clean(nameOf(r).replaceAll('/', '-'))].join(' > ');
   $('#combineBtn').onclick = () => {
     const sel = picked();
     modal('Combine in one folder', `<p>These ${fmt(sel.length)} senders will share one folder name. Nothing moves yet.</p>
@@ -497,51 +520,39 @@
     $('#one').select();
   };
   const table = (sel, del) => `<table><thead><tr><th>Sender</th>${del ? '' : '<th>Folder</th>'}<th class="num">Emails</th></tr></thead><tbody>${sel.map(r =>
-    `<tr><td>${esc(r.name)}${r.financial ? ' <span class="tag fin">Financial</span>' : ''}<div class="note">${esc(r.email)}</div></td>${del ? '' : `<td>${esc(nameOf(r))}</td>`}<td class="num">${fmt(r.count)}</td></tr>`).join('')}</tbody></table>`;
+    `<tr><td>${esc(r.name)}${r.financial ? ' <span class="tag fin">Financial</span>' : ''}<div class="note">${esc(r.email)}</div></td>${del ? '' : `<td>${esc(pathOf(r))}</td>`}<td class="num">${fmt(r.count)}</td></tr>`).join('')}</tbody></table>`;
   const confirmMove = del => {
     const sel = picked(), n = sel.reduce((t, r) => t + r.count, 0), fin = sel.filter(r => r.financial).length;
     const warn = fin ? `<div class="banner bad"><b>${many(fin, 'financial sender')} selected.</b> Check for tax forms and statements first.</div>` : '';
     modal(del ? `Delete ${many(n, 'email')}?` : `Move ${many(n, 'email')}?`,
-      (del ? '<p>They go to your Yahoo Trash. <b>Yahoo empties Trash after 7 days</b>, and after that they cannot be recovered.</p>'
+      (del ? '<p>They go to your Yahoo Trash. <b>Yahoo empties Trash after 7 days</b>, and after that they cannot be recovered. To get something back before then, move it out of Trash in Yahoo Mail.</p>'
            : '<p>Folders that do not exist yet will be created. Future mail still arrives in your inbox.</p>') + warn + table(sel, del),
       [[del ? 'Delete' : 'Move', del ? 'danger go' : 'primary', () => { closeModal(); runMove(sel, del); }]]);
   };
   $('#delBtn').onclick = () => confirmMove(true);
   $('#moveBtn').onclick = () => confirmMove(false);
   const after = async () => {
-    try { showUndo(await call('undoinfo')); await refresh(); fillFolders(await call('folders')); } catch (e) { toast(e.message); }
+    try { await refresh(); } catch (e) { toast(e.message); }
   };
   const runMove = async (sel, del) => {
     setBusy(true);
     try {
-      await call('move', { delete: del, items: sel.map(r => ({ email: r.email, folder: nameOf(r) })) });
+      await call('move', { delete: del, nest: del ? '' : $('#nest').value, items: sel.map(r => ({ email: r.email, folder: nameOf(r) })) });
       const r = await follow();
-      toast(`${r.stopped ? 'Stopped. ' : ''}${many(r.moved, 'email')} ${del ? 'moved to Trash' : 'moved'}.${r.skipped ? ` ${fmt(r.skipped)} were no longer there and were skipped.` : ''}`);
+      if (r.folders) fillFolders(r.folders);
+      if (r.throttled) problem(new Error(`${many(r.moved, 'email')} moved before Yahoo asked us to stop. The rest are still selected. ${r.throttled}`));
+      else toast(`${r.stopped ? 'Stopped. ' : ''}${many(r.moved, 'email')} ${del ? 'moved to Trash' : 'moved'}.${r.skipped ? ` ${fmt(r.skipped)} were no longer there and were skipped.` : ''}`);
     } catch (e) { setBusy(false); problem(e); }
     await after();
   };
-  const showUndo = u => {
-    $('#undoNote').hidden = !u; if (!u) return;
-    $('#undoNote').innerHTML = `Last ${u.delete ? 'delete' : 'move'}: <b>${many(u.count, 'email')}</b> from ${many(u.senders, 'sender')}, ${esc(new Date(u.at * 1000).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }))}.
-      <button class="btn small" id="undoBtn" style="margin-left:6px">Undo</button>`;
-    $('#undoBtn').onclick = async () => {
-      if (S.busy) return;
-      setBusy(true);
-      try {
-        await call('undo'); const r = await follow();
-        clearScan();
-        toast(`${many(r.back, 'email')} put back.${r.missing ? ` ${fmt(r.missing)} could not be found.` : ''} Scan again to see the list.`);
-      } catch (e) { setBusy(false); problem(e); }
-      try { showUndo(await call('undoinfo')); } catch (e) { toast(e.message); }
-    };
-  };
-
   $('#helpBtn').onclick = () => modal('Help', `<div class="help">
     <h4>Clean up</h4><ol><li>Pick a folder and click <b>Scan</b>. This only reads.</li>
       <li>Click <b>View mail</b> to check what a sender has sent you.</li>
       <li>Select senders, then <b>Move to folders</b> or <b>Delete</b>.</li></ol>
     <h4>Folders</h4><p>The box beside each sender is the folder its mail goes to. Type a new name or an existing one. Give several senders the same name to file them together.</p>
-    <h4>Delete</h4><p>Mail goes to Yahoo's Trash, which Yahoo empties after 7 days. <b>Undo</b> reverses the most recent move or delete.</p>
+    <h4>Delete</h4><p>Mail goes to Yahoo's Trash, which Yahoo empties after 7 days. To get something back before then, open Trash in Yahoo Mail and move it out.</p>
+    <h4>Nest under</h4><p>Puts the folders inside a parent folder. Typing <b>2023</b> files Schwab in <b>2023 &gt; Schwab</b>. Use a slash for more levels, like <b>Auto/Shopping</b>. Leave it blank for no parent.</p>
+    <h4>Use last scan</h4><p>Your last scan is kept on this computer for 12 hours, so you can carry on without asking Yahoo again. Signing out erases it.</p>
     <h4>Protected senders</h4><p>Click <b>Protect</b> on any sender you never want moved. Government addresses are always protected.</p>
     <h4>Your password</h4><p>It is sent only to Yahoo. If you choose Remember, Windows encrypts it for your account on this computer.</p></div>`);
 
@@ -552,8 +563,10 @@
       $('#ver').textContent = `v${st.version}`;
       if (!st.user) return showLogin(st);
       signedIn({ ...st, folders: [] });                       // page was reloaded
-      if ((await call('job')).state === 'running') { try { await follow(); } catch (e) { problem(e); } }
-      await after();
+      if ((await call('job')).state === 'running') { try { await follow(); } catch (e) { problem(e); } await refresh(); }
+      else await refresh();
+      fillFolders(await call('folders'));
+      if (S.scan) $('#useLast').hidden = true;
     } catch (e) { document.querySelector('.wrap').insertAdjacentHTML('beforeend', `<div class="empty">${esc(e.message)}</div>`); }
   })();
 })();

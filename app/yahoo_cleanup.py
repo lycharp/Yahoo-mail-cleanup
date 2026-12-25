@@ -1,23 +1,23 @@
-"""Yahoo Mail Cleanup 1.2
+"""Yahoo Mail Cleanup 1.3
 
 Runs only on this computer. Shows which senders fill a Yahoo folder, then moves the
 senders you pick into folders, or to Yahoo's Trash (which Yahoo empties after 7 days).
 
 Safety rules kept by this program:
   - Scanning opens the folder read-only.
-  - Only emails counted by the scan are ever moved, and each one's sender is checked
-    again just before it moves.
+  - Only emails counted by the scan are ever moved. They are named by Yahoo's permanent
+    id numbers, and nothing moves if Yahoo has renumbered the folder since the scan.
   - "Delete" means "move to Trash". Nothing is erased by this program.
   - Protected senders are refused here, not just hidden on the page.
 """
-import base64, ctypes, email.header, email.utils, hmac, html, imaplib, json, os, re
+import base64, ctypes, email.header, email.utils, gzip, hmac, html, imaplib, json, os, re
 import secrets, ssl, sys, threading, time, webbrowser
 from collections import Counter
 from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.2'
+VERSION = '1.3'
 
 # The first is the server Yahoo gives for reading a whole mailbox; the everyday one
 # shows only the newest 10,000 emails in a folder, so it is just the fallback.
@@ -81,6 +81,8 @@ AUTOMATED = re.compile(
 
 BATCH_READ = 500
 BATCH_MOVE = 200
+PAUSE = 0.15                       # seconds between requests, to stay polite to Yahoo
+SCAN_KEPT = 12 * 3600              # how long the last scan can be reused
 DATA = Path(os.environ.get('YAHOO_CLEANUP_DATA') or
             Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'YahooMailCleanup')
 
@@ -89,6 +91,15 @@ imaplib._MAXLINE = 50_000_000       # a big folder's list of ids arrives as one 
 
 class UserError(Exception):
     """A problem worded for the person using the page."""
+
+
+class TooMany(UserError):
+    """Yahoo asked us to slow down."""
+    def __init__(self, said):
+        super().__init__(f'Yahoo says there have been too many requests. Wait an hour or so, then try again. Yahoo said: {said}')
+
+
+TOO_MANY = re.compile(r'\[LIMIT\]|too many|rate.?limit|over ?quota|throttl', re.I)
 
 
 # ------------------------------ small file store ------------------------------
@@ -191,8 +202,19 @@ def friendly_name(addr, names):
 
 
 def clean_folder(name):
-    n = re.sub(r'[\x00-\x1f\x7f"\\*%]', '', str(name or ''))
-    return re.sub(r'\s+', ' ', re.sub(r'[/.]', '-', n) if '/' in n else n).strip()[:80]
+    n = re.sub(r'[\x00-\x1f\x7f"\\*%]', '', str(name or '')).replace('/', '-')
+    return re.sub(r'\s+', ' ', n).strip()[:80]
+
+
+def folder_path(nest, name):
+    """('2023/Bills', 'Schwab') -> ['2023', 'Bills', 'Schwab']"""
+    name = clean_folder(name)
+    if not name:
+        raise UserError('A folder name is empty.')
+    path = [p for p in map(clean_folder, str(nest or '').split('/')) if p] + [name]
+    if path[0].lower() in RESERVED and not (len(path) > 1 and path[0].lower() == 'archive'):
+        raise UserError(f'"{path[0]}" is one of Yahoo\'s own folders. Pick another name.')
+    return path
 
 
 def in_protected_domain(addr):
@@ -256,13 +278,9 @@ def uid_set(uids):
     return ','.join(out)
 
 
-def expand_set(s):
-    out = []
-    for part in s.split(','):
-        a, _, b = part.partition(':')
-        lo, hi = int(a), int(b or a)
-        out.extend(range(lo, hi + 1) if lo <= hi else range(lo, hi - 1, -1))
-    return out
+def count_set(s):
+    """'1:3,7' -> 4"""
+    return sum(abs(int(b or a) - int(a)) + 1 for a, _, b in (part.partition(':') for part in s.split(',')))
 
 
 def text_of(data):
@@ -290,13 +308,12 @@ class Mailbox:
                 continue
             try:
                 conn.login(self.user, self._password)
-            except imaplib.IMAP4.abort as e:
-                problem = e
-                continue
             except imaplib.IMAP4.error as e:
                 msg = text_of(e.args)
+                if TOO_MANY.search(msg):
+                    raise TooMany(msg)
                 if re.search(r'AUTHENTICATIONFAILED|invalid|credential|password|LOGIN', msg, re.I) and \
-                        not re.search(r'LIMIT|UNAVAILABLE|SERVERBUG', msg):
+                        not isinstance(e, imaplib.IMAP4.abort) and not re.search(r'UNAVAILABLE|SERVERBUG', msg):
                     raise UserError('Yahoo did not accept that sign-in. Use your full Yahoo address and an app '
                                     f'password, not your normal password. Yahoo said: {msg}')
                 problem = e
@@ -321,6 +338,8 @@ class Mailbox:
     def ok(self, result, doing):
         typ, data = result
         if typ != 'OK':
+            if TOO_MANY.search(text_of(data)):
+                raise TooMany(text_of(data))
             raise UserError(f'Yahoo refused while {doing}: {text_of(data) or typ}')
         return data
 
@@ -340,6 +359,7 @@ class Mailbox:
                 name = re.sub(r'\\(.)', r'\1', name[1:-1])
             if '\\noselect' not in flags.lower():
                 out.append((utf7_decode(name), flags.lower()))
+        self.known = out
         return out
 
     def trash(self):
@@ -362,40 +382,21 @@ class Mailbox:
             self.selected = (folder, write)
         return self.validity
 
-    def listing(self, lo, hi):
-        """[(id, arrival day)] for emails number lo to hi in the open folder, oldest first.
+    def read(self, lo, hi):
+        """{id: (info line, headers)} for emails number lo to hi in the open folder, oldest first.
         Yahoo caps how many emails one answer may hold (searches stop at 1,000 without saying so),
         so emails are asked for by position, and any block that comes back short is asked for in halves."""
-        rows = {}
-        for item in self.ok(self.conn.fetch(f'{lo}:{hi}', '(UID INTERNALDATE)'), 'listing emails'):
-            line = (b' '.join(item) if isinstance(item, tuple) else item or b'').decode('ascii', 'replace')
-            uid = re.search(r'\bUID (\d+)', line)
-            when = re.search(r'INTERNALDATE "\s*(\d+)-(\w{3})-(\d{4})', line)
-            if uid:
-                day = date(int(when[3]), MONTHS.index(when[2].title()) + 1, int(when[1])) if when else None
-                rows[int(uid[1])] = day
+        rows = {uid: (info, heads) for uid, info, heads in self.headers(lo, hi)}
         if len(rows) < hi - lo + 1 and hi - lo >= 20:
             mid = (lo + hi) // 2
-            rows.update(self.listing(lo, mid))
-            rows.update(self.listing(mid + 1, hi))
-        return sorted(rows.items())
+            rows.update(self.read(lo, mid))
+            rows.update(self.read(mid + 1, hi))
+        return rows
 
-    def ids_since(self, first):
-        """Ids at or above first, in the open folder."""
-        out, hi = [], self.exists
-        while hi > 0:
-            lo = max(1, hi - self.read_size + 1)
-            got = [u for u, _ in self.listing(lo, hi)]
-            out += [u for u in got if u >= first]
-            if got and got[0] < first:
-                break
-            hi = lo - 1
-        return sorted(set(out))
-
-    def headers(self, uids, fields):
+    def headers(self, lo, hi):
         """Yields (uid, info line, {header: value}) without marking anything as read."""
-        want = f'(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS ({fields})])'
-        data = self.ok(self.conn.uid('FETCH', uid_set(uids), want), 'reading emails')
+        want = '(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])'
+        data = self.ok(self.conn.fetch(f'{lo}:{hi}', want), 'reading emails')
         i = 0
         while i < len(data):
             item, i = data[i], i + 1
@@ -418,21 +419,20 @@ class Mailbox:
                     heads.setdefault(k.strip().lower(), v.strip())
             yield int(m.group(1)), info, heads
 
-    def ensure_folder(self, name):
-        for have, flags in self.folders():
-            if have.lower() == name.lower():
-                return have
-        self.ok(self.conn.create(quoted(name)), f'creating the folder "{name}"')
-        self.conn.subscribe(quoted(name))
-        return name
-
-    def next_uid(self, folder):
-        data = self.ok(self.conn.status(quoted(folder), '(UIDNEXT)'), f'checking "{folder}"')
-        m = re.search(r'UIDNEXT (\d+)', text_of(data))
-        return int(m.group(1)) if m else 0
+    def ensure_folder(self, path, have):
+        """The folder for ['2023', 'Schwab'], created level by level where missing. have: {lowercase name: name}"""
+        full = ''
+        for part in path:
+            full += (self.sep if full else '') + part.replace(self.sep, '-')
+            if full.lower() not in have:
+                self.ok(self.conn.create(quoted(full)), f'creating the folder "{full}"')
+                self.conn.subscribe(quoted(full))
+                have[full.lower()] = full
+            full = have[full.lower()]
+        return full
 
     def move(self, uids, dest):
-        """Moves ids out of the open folder. Returns their new ids in dest, or None if the server did not say."""
+        """Moves ids out of the open folder. Returns how many were really there to move."""
         for code in ('COPYUID', 'EXPUNGE', 'VANISHED'):
             self.conn.untagged_responses.pop(code, None)
         ids = uid_set(uids)
@@ -444,12 +444,13 @@ class Mailbox:
             self.ok(self.conn.uid('EXPUNGE', ids), 'moving mail')
         else:
             raise UserError('This mail server has no safe way to move mail, so nothing was changed.')
-        new = []
+        gone = len(self.conn.untagged_responses.pop('EXPUNGE', None) or [])
+        copied = 0
         for line in self.conn.untagged_responses.pop('COPYUID', None) or []:
             parts = text_of([line]).split()
             if len(parts) >= 3:
-                new += expand_set(parts[2])
-        return new or None
+                copied += count_set(parts[2])
+        return copied or gone
 
 
 # ------------------------------ the work ------------------------------
@@ -505,53 +506,46 @@ class App:
         validity = box.open(folder)
         box.selected = None                              # always recount on the next open
         in_folder = box.exists
-        # First list every email's id and date, newest first, then read the headers of those that fit.
-        fits, listed, hi, tries = {}, set(), in_folder, 0
-        while hi > 0 and not self.stop and not (limit and len(fits) > limit):
-            job.update(done=in_folder - hi, total=in_folder,
-                       text=f'Listing {folder}: {in_folder - hi:,} of {in_folder:,} emails')
+        senders, seen, fits, own, tries = {}, set(), 0, 0, 0
+        me, hi, throttled = box.user.lower(), in_folder, ''
+        job['total'] = in_folder
+        # One pass, newest first. Emails deleted elsewhere meanwhile can't make us skip any in this direction.
+        while hi > 0 and not self.stop and not (limit and fits >= limit):
             lo = max(1, hi - box.read_size + 1)
             try:
                 if box.open(folder) != validity:
                     raise UserError('Yahoo renumbered this folder during the scan. Scan again.')
-                block = box.listing(lo, hi)
-            except LOST:
+                block = box.read(lo, hi)
+            except TooMany as e:
+                throttled = str(e)
+                break
+            except LOST as e:
                 tries += 1
+                if TOO_MANY.search(str(e)):
+                    throttled = str(TooMany(e))
+                    break
                 if tries > 5:
                     raise
                 job['text'] = 'Yahoo closed the connection. Reconnecting...'
                 time.sleep(2 * tries)
-                box.connect()
+                try:
+                    box.connect()
+                except UserError as e:
+                    if not seen:
+                        raise
+                    throttled = str(e)                   # keep what was read so far
+                    break
                 continue
             tries = 0
-            listed.update(u for u, _ in block)
-            fits.update((u, 1) for u, day in block if not before or (day and day < before))
-            hi = lo - 1
-        cut_short = hi > 0 and self.stop
-        short = 0 if hi > 0 else max(0, in_folder - len(listed))
-        uids = sorted(fits, reverse=True)                # newest first
-        matched = len(uids)
-        if limit:
-            uids = uids[:limit]
-        job['done'] = 0
-        job['total'] = len(uids)
-        senders, me, own, tries, i = {}, box.user.lower(), 0, 0, 0
-        while i < len(uids) and not self.stop:
-            part = uids[i:i + box.read_size]
-            try:
-                if box.open(folder) != validity:
-                    raise UserError('Yahoo renumbered this folder during the scan. Scan again.')
-                rows = list(box.headers(part, 'FROM SUBJECT'))
-            except LOST:
-                tries += 1
-                if tries > 5:
-                    raise
-                job['text'] = 'Yahoo closed the connection. Reconnecting...'
-                time.sleep(2 * tries)
-                box.connect()
-                continue
-            tries = 0
-            for uid, info, heads in rows:
+            for uid in sorted(block.keys() - seen, reverse=True):
+                info, heads = block[uid]
+                seen.add(uid)
+                when = re.search(r'INTERNALDATE "([^"]+)"', info)
+                if before and not (when and arrival_day(when[1]) < before):
+                    continue
+                if limit and fits >= limit:
+                    break
+                fits += 1
                 addr, name = parse_from(heads.get('from', ''))
                 if addr == me:
                     own += 1
@@ -559,18 +553,58 @@ class App:
                 s = senders.setdefault(addr or '(no sender)', {'names': Counter(), 'mail': {}})
                 if name:
                     s['names'][name] += 1
-                when = re.search(r'INTERNALDATE "([^"]+)"', info)
                 size = re.search(r'RFC822\.SIZE (\d+)', info)
                 flags = re.search(r'FLAGS \(([^)]*)\)', info)
-                s['mail'][uid] = (parse_date(when.group(1)) if when else 0, int(size.group(1)) if size else 0,
-                                  '\\seen' not in (flags.group(1).lower() if flags else ''),
+                s['mail'][uid] = (parse_date(when[1]) if when else 0, int(size[1]) if size else 0,
+                                  '\\seen' not in (flags[1].lower() if flags else ''),
                                   decode_header(heads.get('subject', ''))[:150])
-            i += len(part)
-            job.update(done=i, text=f'Read {i:,} of {len(uids):,} emails, {len(senders):,} senders so far')
-        self.scan = {'folder': folder, 'validity': validity, 'senders': senders, 'scanned': i, 'in_folder': in_folder,
-                     'before': before.isoformat() if before else '', 'own': own, 'stopped': cut_short or i < len(uids), 'capped': box.host == 'imap.mail.yahoo.com',
-                     'limited': bool(limit and matched > limit), 'short': short}
+            hi = lo - 1
+            job.update(done=in_folder - hi, text=f'Read {in_folder - hi:,} of {in_folder:,} emails, '
+                                                 f'{len(senders):,} senders so far')
+            time.sleep(PAUSE)
+        early = hi > 0 and not (limit and fits >= limit)
+        self.scan = {'user': box.user, 'host': box.host, 'at': time.time(), 'folder': folder, 'validity': validity,
+                     'senders': senders, 'scanned': fits, 'in_folder': in_folder,
+                     'before': before.isoformat() if before else '', 'own': own, 'stopped': early,
+                     'read': in_folder - hi, 'throttled': throttled, 'capped': box.host == 'imap.mail.yahoo.com',
+                     'limited': bool(limit and fits >= limit and hi > 0),
+                     'short': 0 if hi > 0 else max(0, in_folder - len(seen))}
+        self.save_scan()
         return True
+
+    # The last scan is kept for 12 hours so reopening the program does not have to ask Yahoo again.
+    # On Windows it is encrypted like the password.
+    def save_scan(self):
+        try:
+            rec = {**self.scan, 'senders': {a: [s['names'], [[u, *m] for u, m in s['mail'].items()]]
+                                            for a, s in self.scan['senders'].items()}}
+            raw = gzip.compress(json.dumps(rec).encode(), 5)
+            DATA.mkdir(parents=True, exist_ok=True)
+            tmp = DATA / 'scan.tmp'
+            tmp.write_bytes(dpapi(raw, True) if CAN_REMEMBER else raw)
+            os.replace(tmp, DATA / 'scan.dat')
+        except Exception:
+            drop_scan()                                  # only a convenience
+
+    def load_scan(self):
+        """The saved scan if it is recent and for this account, else None."""
+        try:
+            raw = (DATA / 'scan.dat').read_bytes()
+            rec = json.loads(gzip.decompress(dpapi(raw, False) if CAN_REMEMBER else raw))
+            if time.time() - rec['at'] < SCAN_KEPT and (rec['user'], rec['host']) == (self.box.user, self.box.host):
+                rec['senders'] = {a: {'names': Counter(n), 'mail': {m[0]: tuple(m[1:]) for m in mail}}
+                                  for a, (n, mail) in rec['senders'].items()}
+                return rec
+        except FileNotFoundError:
+            return None
+        except Exception:
+            pass
+        drop_scan()
+        return None
+
+    def saved_info(self):
+        rec = self.load_scan()
+        return rec and {k: rec[k] for k in ('at', 'folder', 'in_folder', 'before', 'read')}
 
     def scan_view(self):
         if not self.scan:
@@ -592,10 +626,10 @@ class App:
 
     def mail_of(self, addr):
         s = (self.scan or {}).get('senders', {}).get(addr)
-        mail = sorted(s['mail'].values(), reverse=True) if s else []
+        mail = sorted(map(tuple, s['mail'].values()), reverse=True) if s else []
         return {'total': len(mail), 'mail': mail[:300]}
 
-    def do_move(self, job, items, delete):
+    def do_move(self, job, items, delete, nest):
         scan = self.scan
         if not scan:
             raise UserError('Scan first.')
@@ -606,99 +640,59 @@ class App:
                 raise UserError(f'{addr} is protected and cannot be moved.')
             if addr not in scan['senders']:
                 raise UserError(f'{addr} is not in this scan.')
-            folder = '' if delete else clean_folder(it.get('folder'))
-            if not delete and not folder:
-                raise UserError('A folder name is empty.')
-            if not delete and folder.lower() in RESERVED:
-                raise UserError(f'"{folder}" is one of Yahoo\'s own folders. Pick another name.')
-            plan.append((addr, folder))
+            plan.append((addr, None if delete else folder_path(nest, it.get('folder'))))
         box = self.fresh()
+        if box.host != scan['host']:
+            raise UserError('Yahoo moved us to a different server since the scan, so nothing was moved. Scan again.')
         trash = box.trash()
-        if delete and scan['folder'] == trash:
-            raise UserError('That mail is already in Trash.')
-        job['total'] = sum(len(scan['senders'][a]['mail']) for a, _ in plan)
-        doing, to = ('Deleting', 'to Trash') if delete else ('Moving', 'to folders')
-        job['text'] = f"{doing} {job['total']:,} emails..."
-        undo = {'at': time.time(), 'delete': delete, 'source': scan['folder'], 'moves': []}
-        moved, skipped, made = 0, 0, {}
-        for addr, want in plan:
-            if self.stop:
-                break
-            if delete:
-                dest = trash
-            else:
-                if want.lower() not in made:
-                    made[want.lower()] = box.ensure_folder(want)
-                dest = made[want.lower()]
+        # Senders going to the same place share batches, which means far fewer requests.
+        have = {n.lower(): n for n, _ in box.known}
+        before, groups = len(have), {}
+        for addr, path in plan:
+            dest = trash if delete else box.ensure_folder(path, have)
             if dest == scan['folder']:
                 raise UserError(f'That mail is already in "{dest}".')
-            mail = scan['senders'][addr]['mail']
-            todo = sorted(mail)
-            for i in range(0, len(todo), box.move_size):
-                if self.stop:
-                    break
-                part = todo[i:i + box.move_size]
-                if box.open(scan['folder'], write=True) != scan['validity']:
-                    raise UserError('Yahoo renumbered this folder since the scan. Nothing more was moved. Scan again.')
-                # Check each email is still there and still from this sender.
-                sure = {u: h.get('message-id', '') for u, _, h in box.headers(part, 'FROM MESSAGE-ID')
-                        if parse_from(h.get('from', ''))[0] == addr}
-                skipped += len(part) - len(sure)
-                if sure:
-                    first_new = box.next_uid(dest)
-                    # Written before the move, so an interrupted move can still be undone.
-                    entry = {'email': addr, 'dest': dest, 'uids': None, 'since': first_new,
-                             'ids': [m for m in sure.values() if m], 'count': len(sure)}
-                    undo['moves'].append(entry)
-                    save_json('undo.json', undo)
-                    new = box.move(sorted(sure), dest)
-                    if new:
-                        entry.update(uids=new, ids=[])
-                        save_json('undo.json', undo)
-                    moved += len(sure)
-                for u in part:
-                    mail.pop(u, None)
-                job.update(done=job['done'] + len(part), text=f"{doing}: {moved:,} of {job['total']:,} emails moved {to}")
-        return {'moved': moved, 'skipped': skipped, 'stopped': self.stop, 'delete': delete}
+            groups.setdefault(dest, []).extend((uid, addr) for uid in scan['senders'][addr]['mail'])
+        total = job['total'] = sum(map(len, groups.values()))
+        doing, to = ('Deleting', 'to Trash') if delete else ('Moving', 'to folders')
+        job['text'] = f'{doing} {total:,} emails...'
+        moved = done = 0
+        throttled = ''
+        try:
+            for dest, todo in groups.items():
+                todo.sort()
+                for i in range(0, len(todo), box.move_size):
+                    if self.stop:
+                        break
+                    if box.open(scan['folder'], write=True) != scan['validity']:
+                        raise UserError('Yahoo renumbered this folder since the scan. Nothing more was moved. Scan again.')
+                    part = todo[i:i + box.move_size]
+                    moved += box.move([uid for uid, _ in part], dest)
+                    for uid, addr in part:
+                        scan['senders'][addr]['mail'].pop(uid, None)
+                    done += len(part)
+                    scan['in_folder'] -= len(part)
+                    job.update(done=done, text=f'{doing}: {done:,} of {total:,} emails moved {to}')
+                    time.sleep(PAUSE)
+        except TooMany as e:
+            throttled = str(e)
+        finally:
+            self.save_scan()
+        return {'moved': moved, 'skipped': done - moved, 'stopped': done < total, 'throttled': throttled,
+                'folders': sort_folders(have.values()) if len(have) > before else None}
 
-    def undo_info(self):
-        u = load_json('undo.json', None)
-        if not u or not u['moves'] or time.time() - u['at'] > 7 * 86400:
-            return None
-        return {'at': u['at'], 'delete': u['delete'], 'source': u['source'],
-                'count': sum(m['count'] for m in u['moves']), 'senders': len({m['email'] for m in u['moves']})}
 
-    def do_undo(self, job):
-        u = load_json('undo.json', None)
-        if not u or not u['moves']:
-            raise UserError('There is nothing to undo.')
-        box = self.fresh()
-        job['total'] = sum(m['count'] for m in u['moves'])
-        job['text'] = f"Putting back {job['total']:,} emails..."
-        back = missing = 0
-        while u['moves']:
-            m = u['moves'][-1]
-            box.selected = None
-            box.open(m['dest'], write=True)
-            cand = m['uids'] or box.ids_since(m['since'])
-            sure = []
-            ids = set(m['ids'])
-            for i in range(0, len(cand), box.read_size):
-                for uid, _, h in box.headers(cand[i:i + box.read_size], 'FROM MESSAGE-ID'):
-                    if parse_from(h.get('from', ''))[0] == m['email'] and (m['uids'] or h.get('message-id') in ids):
-                        sure.append(uid)
-            for i in range(0, len(sure), box.move_size):
-                box.move(sure[i:i + box.move_size], u['source'])
-            back += len(sure)
-            missing += m['count'] - len(sure)
-            u['moves'].pop()
-            save_json('undo.json', u)
-            job.update(done=back + missing, text=f"Put back {back:,} of {job['total']:,} emails")
-        self.scan = None                                 # ids changed, so the old scan no longer fits
-        return {'back': back, 'missing': missing}
+def drop_scan():
+    (DATA / 'scan.dat').unlink(missing_ok=True)
 
 
 MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+
+
+def arrival_day(s):
+    """The date part of '05-Jan-2020 10:00:00 +0000'."""
+    d, mon, y = s.split()[0].split('-')
+    return date(int(y), MONTHS.index(mon.title()) + 1, int(d))
 
 
 def parse_date(s):
@@ -724,12 +718,16 @@ server = None
 def api_state(_):
     saved = load_json('login.json', None) if CAN_REMEMBER else None
     return {'version': VERSION, 'user': app.box.user if app.box else '', 'canRemember': CAN_REMEMBER,
-            'savedUser': saved['user'] if saved else '', 'undo': app.undo_info() if app.box else None}
+            'savedUser': saved['user'] if saved else '',
+            'saved': app.saved_info() if app.box else None}
+
+
+def sort_folders(names):
+    return sorted(names, key=lambda n: (n.lower() != 'inbox', n.lower()))
 
 
 def folder_list(box):
-    names = [n for n, _ in box.folders()]
-    return sorted(names, key=lambda n: (n.lower() != 'inbox', n.lower()))
+    return sort_folders(n for n, _ in box.folders())
 
 
 def api_login(a):
@@ -744,14 +742,8 @@ def api_login(a):
         if '@' not in user or not password or not (user + password).isascii():
             raise UserError('Enter your full Yahoo address and the app password.')
     with app.lock:
-        if app.box and app.box.user != user:
-            (DATA / 'undo.json').unlink(missing_ok=True)
         app.box, app.scan = Mailbox(user, password), None
         folders = folder_list(app.box)
-    last = load_json('account.json', '')
-    if last and last != user:
-        (DATA / 'undo.json').unlink(missing_ok=True)     # another account's undo must never run here
-    save_json('account.json', user)
     note = ''
     if a.get('remember') and CAN_REMEMBER:
         try:
@@ -766,6 +758,7 @@ def api_logout(a):
         if app.box:
             app.box.close()
         app.box = app.scan = None
+        drop_scan()
     if a.get('forget'):
         forget_login()
     return api_state(a)
@@ -782,7 +775,16 @@ def api_scan(a):
 
 
 def api_move(a):
-    app.start('move', app.do_move, list(a.get('items') or []), bool(a.get('delete')))
+    app.start('move', app.do_move, list(a.get('items') or []), bool(a.get('delete')),
+              str(a.get('nest') or ''))
+
+
+def api_usescan(_):
+    with app.lock:
+        app.need_box()
+        app.scan = app.load_scan()
+    if not app.scan:
+        raise UserError('That saved scan has expired. Run a new scan.')
 
 
 def api_protect(a):
@@ -804,7 +806,7 @@ def api_quit(_):
 
 API = {'state': api_state, 'login': api_login, 'logout': api_logout, 'folders': api_folders, 'scan': api_scan,
        'move': api_move, 'protect': api_protect, 'stop': api_stop, 'quit': api_quit,
-       'undo': lambda a: app.start('undo', app.do_undo), 'undoinfo': lambda a: app.undo_info(),
+       'usescan': api_usescan,
        'job': lambda a: app.job, 'results': lambda a: app.scan_view(), 'mail': lambda a: app.mail_of(a.get('email'))}
 
 
@@ -851,6 +853,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global server
+    for old in ('undo.json', 'account.json'):            # left by versions that had Undo
+        (DATA / old).unlink(missing_ok=True)
     server = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('YAHOO_CLEANUP_PORT') or 0)), Handler)
     server.daemon_threads = True
     url = f'http://127.0.0.1:{server.server_port}/?{TOKEN}'

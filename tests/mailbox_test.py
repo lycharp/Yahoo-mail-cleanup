@@ -48,22 +48,29 @@ def run_suite(tag):
     y.api_move({'items':[{'email':'deals@shop.example','folder':'Trash'}]})
     while y.app.job['state']=='running': time.sleep(.05)
     assert "own folders" in y.app.job['error']; assert count('INBOX')==total
-    # delete + undo
-    y.api_move({'items':[{'email':'deals@shop.example'}],'delete':True}); r=job(); assert r['moved']==650,r
-    assert count('INBOX')==total-650 and count('Trash')==t0+650
-    assert 'deals@shop.example' not in {r['email'] for r in y.app.scan_view()['rows']}
-    y.app.start('undo',y.app.do_undo); r=job(); assert r=={'back':650,'missing':0},r
-    assert count('INBOX')==total and count('Trash')==t0
-    # folders incl non-ascii, two senders to one
-    scan(); y.api_move({'items':[{'email':'news@cafe.example','folder':'Café & Co'},{'email':'alerts@chase.com','folder':'café & co'}]}); assert job()['moved']==52
-    assert 'Café & Co' in y.api_folders({}),y.api_folders({}); assert count('INBOX')==total-52
-    # reconnect after a dropped idle connection
-    y.app.box.conn.sock.shutdown(2)
-    y.app.start('undo',y.app.do_undo); r=job(); assert r=={'back':52,'missing':0},r; assert count('INBOX')==total
+    # delete two senders together, then put them back by hand
+    calls=[]; om=y.Mailbox.move; y.Mailbox.move=lambda b,u,d:(calls.append(len(u)),om(b,u,d))[1]
+    y.api_move({'items':[{'email':'deals@shop.example'},{'email':'alerts@chase.com'}],'delete':True,'nest':'ignored'}); r=job(); y.Mailbox.move=om
+    assert (r['moved'],r['skipped'],r['folders'],calls)==(662,0,None,[200,200,200,62]),(r,calls)
+    assert count('INBOX')==total-662 and count('Trash')==t0+662
+    assert not {'deals@shop.example','alerts@chase.com'} & {r['email'] for r in y.app.scan_view()['rows']}
+    back('Trash',662); assert count('INBOX')==total and count('Trash')==t0
+    # folders incl non-ascii, two senders to one, after a dropped idle connection
+    scan(); y.app.box.conn.sock.shutdown(2)
+    y.api_move({'items':[{'email':'news@cafe.example','folder':'Café & Co'},{'email':'alerts@chase.com','folder':'café & co'}]}); r=job(); assert r['moved']==52
+    assert 'Café & Co' in y.api_folders({}) and count('INBOX')==total-52; back(y.utf7_encode('Café & Co'),52)
+    # nested, parents created, capitals ignored, slash in a name is not a level
+    scan(); y.api_move({'nest':' 2023 / Bills ','items':[{'email':'alerts@chase.com','folder':'Chase'},{'email':'news@cafe.example','folder':'A/B'}]}); r=job()
+    assert r['moved']==52 and {'2023','2023/Bills','2023/Bills/Chase','2023/Bills/A-B'}<=set(y.api_folders({})),y.api_folders({})
+    back('2023/Bills/Chase',12); back('2023/Bills/A-B',40); assert count('INBOX')==total
+    for nest in ('Trash','inbox/x','Bulk'):
+        y.api_move({'nest':nest,'items':[{'email':'alerts@chase.com','folder':'Chase'}]}) if 'alerts@chase.com' in scan() else 0
+        while y.app.job['state']=='running': time.sleep(.05)
+        assert 'own folders' in y.app.job['error'] and count('INBOX')==total
     print('ok',tag)
-run_suite('MOVE+COPYUID')
-# server that moves but does not report new ids
-orig=y.Mailbox.move; y.Mailbox.move=lambda s,u,d:(orig(s,u,d),None)[1]; run_suite('no COPYUID'); y.Mailbox.move=orig
+def back(folder,n):
+    k=raw(); k.select('"%s"'%folder); ids=k.uid('SEARCH',None,'ALL')[1][0].split()[-n:]; assert len(ids)==n; assert k.uid('MOVE',b','.join(ids).decode(),'INBOX')[0]=='OK'
+run_suite('MOVE')
 # no MOVE: copy, flag, expunge by id
 oc=y.Mailbox.connect
 def nomove(s): oc(s); s.caps.discard('MOVE')
@@ -74,14 +81,14 @@ assert 'no safe way' in y.app.job['error'] and count('INBOX')==n; y.app.box.caps
 y.Mailbox.connect=oc; y.app.box.connect()
 # server that quietly cuts long answers off at 100 emails, keeping the newest or the oldest
 s0=y.Mailbox.ok
-for part in (slice(-100,None),slice(0,100)):
+for part in (slice(-200,None),slice(0,200)):
     def cut(self,res,doing):
-        d=s0(self,res,doing); return d[part] if doing=='listing emails' else d
+        d=s0(self,res,doing); return d[part] if doing=='reading emails' else d
     y.Mailbox.ok=cut; r=scan(); y.Mailbox.ok=s0
     assert r['deals@shop.example']['count']==650 and r['big@bulk.example']['count']==1500 and not y.app.scan['short']
 # server that hides mail outright: the page must say so
 def hide(self,res,doing):
-    d=s0(self,res,doing); return [x for x in d if not re.search(rb'UID \d*7 ',x)] if doing=='listing emails' else d
+    d=s0(self,res,doing); return [x for x in d if not (isinstance(x,tuple) and re.search(rb'UID \d*7 ',x[0]))] if doing=='reading emails' else d
 import re
 y.Mailbox.ok=hide; scan(); y.Mailbox.ok=s0; assert y.app.scan['short']>100
 # connection dropped mid-scan
@@ -94,6 +101,28 @@ y.Mailbox.headers=drop; assert scan()['deals@shop.example']['count']==650; y.Mai
 # mail gone from inbox elsewhere since the scan
 scan(); d=raw(); d.select('INBOX'); u=d.uid('SEARCH','FROM','cafe')[1][0].split()[:10]; d.uid('MOVE',b','.join(u).decode(),'Bulk')
 y.api_move({'items':[{'email':'news@cafe.example'}],'delete':True}); r=job(); assert (r['moved'],r['skipped'])==(30,10),r
+# saved scan: reload it, use it to move, and refuse someone else's or an old one
+s1=scan(); y.app.scan=None; assert y.app.saved_info()['folder']=='INBOX'; y.api_usescan({}); s2={r['email']:r for r in y.app.scan_view()['rows']}; assert s1==s2
+assert y.app.mail_of('big@bulk.example')['total']==1500
+y.api_move({'items':[{'email':'alerts@chase.com'}],'delete':True}); assert job()['moved']==12; y.app.scan=None; y.api_usescan({}); assert 'alerts@chase.com' not in {r['email'] for r in y.app.scan_view()['rows']}
+back('Trash',12)
+y.app.box.user='other@yahoo.com'; assert y.app.saved_info() is None and not (y.DATA/'scan.dat').exists(); y.app.box.user=U
+scan(); y.SCAN_KEPT=0; assert y.app.saved_info() is None; y.SCAN_KEPT=9999
+# Yahoo says too many requests: keep what was read, and what was moved
+def limited(after,name):
+    n=[0]
+    def f(self,res,doing):
+        if doing.startswith(name): n[0]+=1
+        return s0(self,('NO',[b'[LIMIT] Too many requests']),doing) if n[0]>after and doing.startswith(name) else s0(self,res,doing)
+    return f
+total=count('INBOX'); y.Mailbox.ok=limited(2,'reading'); scan(); y.Mailbox.ok=s0; v=y.app.scan_view(); assert v['throttled'] and v['stopped'] and v['read']==1000,v
+scan(); real=y.Mailbox.move; n=[0]
+def mv(self,u,d):
+    n[0]+=1
+    if n[0]>2: raise y.TooMany('[LIMIT]')
+    return real(self,u,d)
+y.Mailbox.move=mv; y.api_move({'items':[{'email':'big@bulk.example'}],'delete':True}); r=job(); y.Mailbox.move=real
+assert r['moved']==400 and r['throttled'] and r['stopped'] and count('INBOX')==total-400 and y.app.mail_of('big@bulk.example')['total']==1100,r
 assert y.utf7_decode(y.utf7_encode('Ünï & 日本/x'))=='Ünï & 日本/x'
 # stray \Deleted email survived all of it
 d.select('INBOX'); assert d.search(None,'DELETED')[1][0].split(); print('ALL OK')

@@ -12,7 +12,9 @@ assert "YahooMailCleanup" in sys.executable, sys.executable
 y.remember_login("someone@yahoo.com", "abcdefghijklmnop")
 assert y.saved_login() == ("someone@yahoo.com", "abcdefghijklmnop")
 assert "abcdefghijklmnop" not in (y.DATA / "login.json").read_text()
-print("password encryption ok")
+big = bytes(range(256)) * 40000
+assert y.dpapi(y.dpapi(big, True), False) == big
+print("password and scan encryption ok")
 for host, port in y.SERVERS:
     c = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context(), timeout=30)
     print("reached", host, c.capabilities); c.logout()

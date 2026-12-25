@@ -29,7 +29,12 @@ A spinner at the top shows progress. Click Stop to stop early.
 GOOD TO KNOW
 - Delete moves mail to Yahoo's Trash. Yahoo empties Trash after
   7 days, and after that the mail cannot be recovered.
-- Undo reverses only your most recent move or delete.
+- To get deleted mail back before then, open Trash in Yahoo Mail and
+  move it out. The program has no Undo.
+- Nest under puts folders inside a parent. Typing 2023 files Schwab
+  in 2023 > Schwab. Use / for more levels.
+- Use last scan reopens your last scan for 12 hours without asking
+  Yahoo again. Signing out erases it; Quit does not.
 - Click Protect on any sender you never want moved. Senders ending
   in .gov are always protected. To protect a whole domain, add it to
   app\protected.txt and restart the program.
