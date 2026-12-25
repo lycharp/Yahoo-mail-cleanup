@@ -1,0 +1,20 @@
+name: Test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python build.py
+      - run: Expand-Archive dist/YahooMailCleanup.zip "$env:RUNNER_TEMP/My Files"
+      - run: python tests/windows_check.py "$env:RUNNER_TEMP/My Files/YahooMailCleanup"
+  mailbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y dovecot-imapd && (sudo systemctl stop dovecot || true)
+      - run: sudo bash tests/run_mailbox_test.sh

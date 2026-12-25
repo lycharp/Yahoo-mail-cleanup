@@ -1,0 +1,4 @@
+app/protected.txt
+python/
+dist/
+__pycache__/
