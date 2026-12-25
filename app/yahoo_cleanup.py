@@ -301,10 +301,10 @@ class Mailbox:
                                     f'password, not your normal password. Yahoo said: {msg}')
                 problem = e
                 continue
-            conn.capability()
+            # Ask again now: servers offer more once signed in, and Python may remember only the first answer.
             self.conn, self.host, self.selected = conn, host, None
-            self.caps = {c.upper() for c in text_of(conn.untagged_responses.get('CAPABILITY') or
-                                                   [' '.join(conn.capabilities)]).split()} | set(conn.capabilities)
+            answer = text_of(self.ok(conn.capability(), 'checking what the server can do'))
+            self.caps = set(answer.upper().split())
             limit = next((int(c[13:]) for c in self.caps if re.fullmatch(r'MESSAGELIMIT=\d+', c)), BATCH_READ)
             self.read_size, self.move_size = min(BATCH_READ, limit), min(BATCH_MOVE, limit)
             return
