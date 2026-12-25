@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Yahoo Mail Cleanup</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%235b2bd9%22/%3E%3Crect x=%2210%22 y=%2217%22 width=%2244%22 height=%2231%22 rx=%225%22 fill=%22%23fff%22/%3E%3Cpath d=%22M12 21l20 15 20-15%22 fill=%22none%22 stroke=%22%235b2bd9%22 stroke-width=%225%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3Ccircle cx=%2248%22 cy=%2247%22 r=%2213%22 fill=%22%2316a36f%22 stroke=%22%23fff%22 stroke-width=%223%22/%3E%3Cpath d=%22M42 47.500l4.500 4.500 8-9%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%224%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E">
 <style>
   :root {
     color-scheme: light dark;
@@ -177,6 +177,9 @@
   .login details { margin-top: 16px; font-size: 14px; } .login summary { cursor: pointer; font-weight: 600; color: var(--accent); }
   .err { color: var(--bad); font-weight: 600; margin: 10px 0 0; }
   a { color: var(--accent); }
+  #progress { position: sticky; top: 10px; z-index: 6; border-color: var(--accent); }
+  #progress .line { align-items: center; font-weight: 600; }
+  .spin { width: 18px; height: 18px; border-width: 3px; vertical-align: -4px; margin-right: 8px; }
 </style>
 </head>
 <body>
@@ -229,7 +232,7 @@
     </div>
     <div class="banner" id="undoNote" hidden style="margin:14px 0 0"></div>
     <div class="card progress" id="progress" hidden aria-live="polite">
-      <div class="line"><span id="progressText"></span><button class="btn small" id="stopBtn">Stop</button></div>
+      <div class="line"><span><span class="spin" aria-hidden="true"></span><span id="progressText"></span></span><button class="btn small" id="stopBtn">Stop</button></div>
       <div class="meter" id="meter"><i></i></div>
     </div>
     <div class="stats" id="stats" hidden></div>
@@ -351,7 +354,9 @@
 
   // ---------- running a job ----------
   const setBusy = on => {
-    S.busy = on; $('#scanBtn').disabled = on; $('#progress').hidden = !on; $('#stopBtn').disabled = false;
+    S.busy = on; $('#scanBtn').disabled = on;
+    if (on) { $('#progressText').textContent = 'Starting...'; $('#meter').classList.add('indeterminate'); $('#meter i').style.width = ''; }
+    document.title = on ? 'Working... Yahoo Mail Cleanup' : 'Yahoo Mail Cleanup'; $('#progress').hidden = !on; $('#stopBtn').disabled = false;
     bar();
   };
   const follow = async () => {
@@ -360,9 +365,10 @@
       for (;;) {
         const j = await call('job');
         $('#progressText').textContent = j.text || '';
+        document.title = `${j.total ? `${Math.floor(100 * j.done / j.total)}%` : 'Working...'} Yahoo Mail Cleanup`;
         $('#stopBtn').hidden = j.kind === 'undo';
-        $('#meter').classList.toggle('indeterminate', !j.total);
-        $('#meter i').style.width = j.total ? `${Math.round(100 * j.done / j.total)}%` : '';
+        $('#meter').classList.toggle('indeterminate', !j.done);
+        $('#meter i').style.width = j.done ? `${Math.round(100 * j.done / j.total)}%` : '';
         if (j.state === 'error') throw new Error(j.error);
         if (j.state !== 'running') return j.result;
         await new Promise(r => setTimeout(r, 400));
@@ -437,6 +443,7 @@
   const bar = () => {
     const sel = picked(), n = sel.reduce((t, r) => t + r.count, 0);
     $('#bar').hidden = !S.scan || $('#main').hidden;
+    if (S.busy) $('#toast').hidden = true;
     $('#sum').innerHTML = sel.length ? `${many(sel.length, 'sender')} selected<small>${many(n, 'email')}, ${size(sel.reduce((t, r) => t + r.size, 0))}</small>`
       : 'No senders selected<small>Click senders to select them. Shift-click selects a range.</small>';
     $('#moveBtn').disabled = $('#delBtn').disabled = !sel.length || S.busy;

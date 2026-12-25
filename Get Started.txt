@@ -1,0 +1,51 @@
+YAHOO MAIL CLEANUP - GET STARTED
+================================
+
+START THE PROGRAM
+1. Unzip the whole folder first: right-click the zip file and choose
+   Extract All. It will not run from inside the zip.
+2. Double-click "Start Yahoo Cleanup".
+   If Windows warns about an unknown publisher, choose More info,
+   then Run anyway.
+3. A black window opens, and then a page opens in your browser.
+   Keep the black window open while you work.
+
+SIGN IN
+You need a Yahoo app password. Your normal password will not work.
+1. Go to https://login.yahoo.com/account/security
+2. Under External connections, click Create app password.
+3. Type any name, click Generate password, and copy the password.
+4. Paste it into the sign-in page along with your Yahoo address.
+Tick Remember to skip this next time. Windows encrypts the password
+so only your Windows account can read it.
+
+CLEAN UP
+1. Click Scan. Scanning only reads; it changes nothing.
+2. Click View mail to see what a sender has sent you.
+3. Click senders to select them. Shift-click selects a range.
+4. Click Delete or Move to folders, check the list, and confirm.
+A spinner at the top shows progress. Click Stop to stop early.
+
+GOOD TO KNOW
+- Delete moves mail to Yahoo's Trash. Yahoo empties Trash after
+  7 days, and after that the mail cannot be recovered.
+- Undo reverses only your most recent move or delete.
+- Click Protect on any sender you never want moved. Senders ending
+  in .gov are always protected. To protect a whole domain, add it to
+  app\protected.txt and restart the program.
+
+FINISH
+Click Quit on the page, or close the black window.
+
+IF SOMETHING GOES WRONG
+- Sign-in refused: create a new app password and use your full
+  address, such as name@yahoo.com.
+- Page did not open: copy the address shown in the black window into
+  your browser.
+- "The program is no longer running": double-click
+  "Start Yahoo Cleanup" again.
+
+UPDATE TO A NEW VERSION
+Click Quit, unzip the new version, and use the new folder. Your saved
+sign-in and the senders you protected carry over. If you edited
+app\protected.txt, copy it into the new app folder.

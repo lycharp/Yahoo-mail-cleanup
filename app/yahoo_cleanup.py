@@ -1,4 +1,4 @@
-"""Yahoo Mail Cleanup 1.0
+"""Yahoo Mail Cleanup 1.1
 
 Runs only on this computer. Shows which senders fill a Yahoo folder, then moves the
 senders you pick into folders, or to Yahoo's Trash (which Yahoo empties after 7 days).
@@ -17,7 +17,7 @@ from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.0'
+VERSION = '1.1'
 
 # The first is the server Yahoo gives for reading a whole mailbox; the everyday one
 # shows only the newest 10,000 emails in a folder, so it is just the fallback.
@@ -580,6 +580,8 @@ class App:
         if delete and scan['folder'] == trash:
             raise UserError('That mail is already in Trash.')
         job['total'] = sum(len(scan['senders'][a]['mail']) for a, _ in plan)
+        doing, to = ('Deleting', 'to Trash') if delete else ('Moving', 'to folders')
+        job['text'] = f"{doing} {job['total']:,} emails..."
         undo = {'at': time.time(), 'delete': delete, 'source': scan['folder'], 'moves': []}
         moved, skipped, made = 0, 0, {}
         for addr, want in plan:
@@ -619,7 +621,7 @@ class App:
                     moved += len(sure)
                 for u in part:
                     mail.pop(u, None)
-                job.update(done=job['done'] + len(part), text=f'Moved {moved:,} emails')
+                job.update(done=job['done'] + len(part), text=f"{doing}: {moved:,} of {job['total']:,} emails moved {to}")
         return {'moved': moved, 'skipped': skipped, 'stopped': self.stop, 'delete': delete}
 
     def undo_info(self):
@@ -635,6 +637,7 @@ class App:
             raise UserError('There is nothing to undo.')
         box = self.fresh()
         job['total'] = sum(m['count'] for m in u['moves'])
+        job['text'] = f"Putting back {job['total']:,} emails..."
         back = missing = 0
         while u['moves']:
             m = u['moves'][-1]
@@ -653,7 +656,7 @@ class App:
             missing += m['count'] - len(sure)
             u['moves'].pop()
             save_json('undo.json', u)
-            job.update(done=back + missing, text=f'Put back {back:,} emails')
+            job.update(done=back + missing, text=f"Put back {back:,} of {job['total']:,} emails")
         self.scan = None                                 # ids changed, so the old scan no longer fits
         return {'back': back, 'missing': missing}
 

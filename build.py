@@ -12,7 +12,7 @@ TOP = 'YahooMailCleanup/'
 (ROOT / 'dist').mkdir(exist_ok=True)
 source = zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(URL, timeout=120).read()))
 with zipfile.ZipFile(ROOT / 'dist/YahooMailCleanup.zip', 'w', zipfile.ZIP_DEFLATED) as out:
-    for name in ['Start Yahoo Cleanup.bat', 'app/yahoo_cleanup.py', 'app/page.html', 'app/protected.txt']:
+    for name in ['Start Yahoo Cleanup.bat', 'Get Started.txt', 'app/yahoo_cleanup.py', 'app/page.html', 'app/protected.txt']:
         if (ROOT / name).exists():
             out.write(ROOT / name, TOP + name)
     for name in source.namelist():
