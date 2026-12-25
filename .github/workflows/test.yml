@@ -12,7 +12,7 @@ jobs:
       - run: Expand-Archive dist/YahooMailCleanup.zip "$env:RUNNER_TEMP/My Files"
       - run: python tests/windows_check.py "$env:RUNNER_TEMP/My Files/YahooMailCleanup"
   mailbox:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # its Dovecot 2.3 matches the test config
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
