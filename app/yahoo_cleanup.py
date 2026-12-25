@@ -1,4 +1,4 @@
-"""Yahoo Mail Cleanup 1.4
+"""Yahoo Mail Cleanup 1.5
 
 Runs only on this computer. Shows which senders fill a Yahoo folder, then moves the
 senders you pick into folders, or to Yahoo's Trash (which Yahoo empties after 7 days).
@@ -17,7 +17,7 @@ from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.4'
+VERSION = '1.5'
 
 # The first is the server Yahoo gives for reading a whole mailbox; the everyday one
 # shows only the newest 10,000 emails in a folder, so it is just the fallback.
@@ -864,7 +864,7 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition('?')
         if path != '/' or not self.local() or not hmac.compare_digest(query.encode(), TOKEN.encode()):
             return self.send(403, b'Open this page from the Yahoo Mail Cleanup starter.', 'text/plain')
-        page = (HERE / 'page.html').read_text('utf-8').replace('{{TOKEN}}', html.escape(TOKEN))
+        page = (HERE / 'page.html').read_text('utf-8').replace('{{LOGO}}', (HERE / 'logo.svg').read_text('utf-8')).replace('{{TOKEN}}', html.escape(TOKEN))
         self.send(200, page.encode(), 'text/html')
 
     def do_POST(self):
@@ -893,7 +893,7 @@ def main():
     server = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('YAHOO_CLEANUP_PORT') or 0)), Handler)
     server.daemon_threads = True
     url = f'http://127.0.0.1:{server.server_port}/?{TOKEN}'
-    print(f'\n  Yahoo Mail Cleanup {VERSION} is running.\n\n  If your browser did not open, copy this address into it:\n'
+    print(f'\n  Yahoo Mail Cleanup {VERSION} is running. Brought to you by PoquitoWare.\n\n  If your browser did not open, copy this address into it:\n'
           f'  {url}\n\n  Keep this window open while you work. Close it to quit.\n', flush=True)
     if not os.environ.get('YAHOO_CLEANUP_NO_BROWSER'):
         webbrowser.open(url)

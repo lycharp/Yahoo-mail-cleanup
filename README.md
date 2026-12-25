@@ -1,4 +1,8 @@
+<img src="app/logo.svg" width="96" alt="PoquitoWare hummingbird carrying an envelope">
+
 # Yahoo Mail Cleanup
+
+Brought to you by [PoquitoWare](https://poquitoware.com).
 
 Shows which senders fill a Yahoo mailbox, then moves the ones you pick into folders or to Trash. It runs on your own Windows PC or Mac and talks only to Yahoo.
 

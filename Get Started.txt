@@ -1,5 +1,6 @@
 YAHOO MAIL CLEANUP - GET STARTED
 ================================
+Brought to you by PoquitoWare - https://poquitoware.com
 
 START ON WINDOWS
 1. Unzip the whole folder first: right-click the zip file and choose
