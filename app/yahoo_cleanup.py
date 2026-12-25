@@ -1,4 +1,4 @@
-"""Yahoo Mail Cleanup 1.1
+"""Yahoo Mail Cleanup 1.2
 
 Runs only on this computer. Shows which senders fill a Yahoo folder, then moves the
 senders you pick into folders, or to Yahoo's Trash (which Yahoo empties after 7 days).
@@ -17,7 +17,7 @@ from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.1'
+VERSION = '1.2'
 
 # The first is the server Yahoo gives for reading a whole mailbox; the everyday one
 # shows only the newest 10,000 emails in a folder, so it is just the fallback.
@@ -362,19 +362,35 @@ class Mailbox:
             self.selected = (folder, write)
         return self.validity
 
-    def search(self, criteria):
-        """All matching ids. Asks again below the lowest id, in case the server answers in slices."""
-        found, below = set(), None
-        while True:
-            args = list(criteria) + (['UID', f'1:{below}'] if below else [])
-            got = {int(x) for x in text_of(self.ok(self.conn.uid('SEARCH', *args), 'searching')).split() if x.isdigit()}
-            got -= found
-            if not got:
-                return sorted(found)
-            found |= got
-            below = min(got) - 1
-            if below < 1:
-                return sorted(found)
+    def listing(self, lo, hi):
+        """[(id, arrival day)] for emails number lo to hi in the open folder, oldest first.
+        Yahoo caps how many emails one answer may hold (searches stop at 1,000 without saying so),
+        so emails are asked for by position, and any block that comes back short is asked for in halves."""
+        rows = {}
+        for item in self.ok(self.conn.fetch(f'{lo}:{hi}', '(UID INTERNALDATE)'), 'listing emails'):
+            line = (b' '.join(item) if isinstance(item, tuple) else item or b'').decode('ascii', 'replace')
+            uid = re.search(r'\bUID (\d+)', line)
+            when = re.search(r'INTERNALDATE "\s*(\d+)-(\w{3})-(\d{4})', line)
+            if uid:
+                day = date(int(when[3]), MONTHS.index(when[2].title()) + 1, int(when[1])) if when else None
+                rows[int(uid[1])] = day
+        if len(rows) < hi - lo + 1 and hi - lo >= 20:
+            mid = (lo + hi) // 2
+            rows.update(self.listing(lo, mid))
+            rows.update(self.listing(mid + 1, hi))
+        return sorted(rows.items())
+
+    def ids_since(self, first):
+        """Ids at or above first, in the open folder."""
+        out, hi = [], self.exists
+        while hi > 0:
+            lo = max(1, hi - self.read_size + 1)
+            got = [u for u, _ in self.listing(lo, hi)]
+            out += [u for u in got if u >= first]
+            if got and got[0] < first:
+                break
+            hi = lo - 1
+        return sorted(set(out))
 
     def headers(self, uids, fields):
         """Yields (uid, info line, {header: value}) without marking anything as read."""
@@ -489,14 +505,35 @@ class App:
         validity = box.open(folder)
         box.selected = None                              # always recount on the next open
         in_folder = box.exists
-        job['text'] = f'Listing the emails in {folder}...'
-        uids = box.search(['BEFORE', before.strftime('%d-') + MONTHS[before.month - 1] + before.strftime('-%Y')]
-                          if before else ['ALL'])
-        short = not before and len(uids) < in_folder
-        uids.reverse()                                   # newest first
+        # First list every email's id and date, newest first, then read the headers of those that fit.
+        fits, listed, hi, tries = {}, set(), in_folder, 0
+        while hi > 0 and not self.stop and not (limit and len(fits) > limit):
+            job.update(done=in_folder - hi, total=in_folder,
+                       text=f'Listing {folder}: {in_folder - hi:,} of {in_folder:,} emails')
+            lo = max(1, hi - box.read_size + 1)
+            try:
+                if box.open(folder) != validity:
+                    raise UserError('Yahoo renumbered this folder during the scan. Scan again.')
+                block = box.listing(lo, hi)
+            except LOST:
+                tries += 1
+                if tries > 5:
+                    raise
+                job['text'] = 'Yahoo closed the connection. Reconnecting...'
+                time.sleep(2 * tries)
+                box.connect()
+                continue
+            tries = 0
+            listed.update(u for u, _ in block)
+            fits.update((u, 1) for u, day in block if not before or (day and day < before))
+            hi = lo - 1
+        cut_short = hi > 0 and self.stop
+        short = 0 if hi > 0 else max(0, in_folder - len(listed))
+        uids = sorted(fits, reverse=True)                # newest first
         matched = len(uids)
         if limit:
             uids = uids[:limit]
+        job['done'] = 0
         job['total'] = len(uids)
         senders, me, own, tries, i = {}, box.user.lower(), 0, 0, 0
         while i < len(uids) and not self.stop:
@@ -531,7 +568,7 @@ class App:
             i += len(part)
             job.update(done=i, text=f'Read {i:,} of {len(uids):,} emails, {len(senders):,} senders so far')
         self.scan = {'folder': folder, 'validity': validity, 'senders': senders, 'scanned': i, 'in_folder': in_folder,
-                     'before': before.isoformat() if before else '', 'own': own, 'stopped': i < len(uids),
+                     'before': before.isoformat() if before else '', 'own': own, 'stopped': cut_short or i < len(uids), 'capped': box.host == 'imap.mail.yahoo.com',
                      'limited': bool(limit and matched > limit), 'short': short}
         return True
 
@@ -643,7 +680,7 @@ class App:
             m = u['moves'][-1]
             box.selected = None
             box.open(m['dest'], write=True)
-            cand = m['uids'] or [x for x in box.search(['UID', f"{m['since']}:*"]) if x >= m['since']]
+            cand = m['uids'] or box.ids_since(m['since'])
             sure = []
             ids = set(m['ids'])
             for i in range(0, len(cand), box.read_size):

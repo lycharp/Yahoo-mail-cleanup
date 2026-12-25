@@ -400,7 +400,8 @@
     for (const e of S.sel) if (!alive.has(e)) S.sel.delete(e);
     const notes = [];
     if (scan.stopped) notes.push(`<b>Stopped early.</b> Only the newest ${fmt(scan.scanned)} matching emails were read.`);
-    if (scan.short) notes.push(`<b>Yahoo did not show the whole folder.</b> It reports ${fmt(scan.in_folder)} emails, but listed fewer. Clean up what is here, then scan again.`);
+    if (scan.short) notes.push(`<b>Yahoo did not show the whole folder.</b> ${many(scan.short, 'email')} of ${fmt(scan.in_folder)} could not be listed. Try scanning again.`);
+    if (scan.capped) notes.push(`<b>Yahoo's full-mailbox server was not available.</b> This scan can see only the newest 10,000 emails in a folder. Sign out and in again to retry.`);
     if (scan.limited) notes.push(`Only the newest ${fmt(scan.scanned)} matching emails were read. Choose <b>Everything</b> to see them all.`);
     $('#scanNote').innerHTML = notes.join('<br>'); $('#scanNote').hidden = !notes.length;
     render();
@@ -433,7 +434,7 @@
     $('#rows').innerHTML = (rows.map(r => rowHTML(r, max)).join('') || '<div class="empty">No senders match. Lower the minimum or clear the search.</div>')
       + (all.length > rows.length ? `<div class="empty">Showing the first ${fmt(MAX_ROWS)} of ${fmt(all.length)} senders. Search or raise the minimum to narrow the list.</div>` : '');
     const total = S.rows.reduce((n, r) => n + r.count, 0);
-    $('#stats').innerHTML = [['Emails in this list', fmt(total)], ['Senders', `${fmt(S.rows.length)}<span class="note"> (${fmt(all.length)} shown)</span>`],
+    $('#stats').innerHTML = [['Emails in this list', `${fmt(total)}<span class="note"> of ${fmt(S.scan.in_folder)} in folder</span>`], ['Senders', `${fmt(S.rows.length)}<span class="note"> (${fmt(all.length)} shown)</span>`],
       ['Space used', size(S.rows.reduce((n, r) => n + r.size, 0))], ['Unread', fmt(S.rows.reduce((n, r) => n + r.unread, 0))]]
       .map(([l, v]) => `<div class="card stat"><div class="n">${v}</div><div class="l">${l}</div></div>`).join('');
     $('#stats').hidden = $('#results').hidden = false;
